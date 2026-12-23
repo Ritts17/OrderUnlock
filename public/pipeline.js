@@ -287,19 +287,27 @@ function buildSectors() {
       el.onclick = () => ctx.openSector(el.dataset.sec);
     });
   }
-  // stack rows by avg %, nudged apart so they never overlap
-  const rowH = 17; const placed = [];
+  // Distribute sectors evenly across the panel height (sorted best → worst).
+  // Old approach mapped Y to the flow scale which bunched them into a narrow
+  // band and clipped bearish sectors into the time axis.  Now we use the full
+  // vertical space with generous top/bottom padding.
   const H = $('#pBody').clientHeight;
-  for (const s of secs) {
-    let y = geo.Y(s.avg) - rowH / 2;
-    for (const p of placed) if (Math.abs(p - y) < rowH) y = p + (s.avg >= 0 ? rowH : rowH);
-    y = Math.max(4, Math.min(H - 30, y)); placed.push(y);
+  const padTop = 10, padBot = 32;            // keep clear of the time axis at the bottom
+  const rowH = 17;
+  const usable = H - padTop - padBot;
+  const gap = secs.length > 1 ? Math.min(rowH + 4, usable / (secs.length - 1)) : 0;
+  // centre the block vertically when it doesn't fill the space
+  const blockH = (secs.length - 1) * gap;
+  const startY = padTop + Math.max(0, (usable - blockH) / 2);
+
+  secs.forEach((s, i) => {
+    const y = startY + i * gap;
     const el = $(`.p-sec[data-sec="${CSS.escape(s.name)}"]`, host);
     el.style.transform = `translateY(${y}px)`;
     el.querySelector('.nm').textContent = s.name;
     const v = el.querySelector('.v'); v.textContent = pct(s.avg); v.className = `v mono ${s.avg >= 0 ? 'up' : 'dn'}`;
     el.querySelector('.segbar').innerHTML = s.list.map((x) => `<i style="background:${x.chg >= 0 ? 'var(--g)' : 'var(--r)'}"></i>`).join('');
-  }
+  });
 }
 
 // ------------------------------------------------------------------ hover card

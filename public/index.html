@@ -16,6 +16,7 @@
     <a class="nav-item active" data-page="home"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg><span>Scanner</span><i class="live-dot"></i><em>LIVE</em></a>
     <a class="nav-item" data-page="signals"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span>Signals &amp; Plans</span></a>
     <div class="nav-label">GROW</div>
+    <a class="nav-item" data-page="smart-picks"><svg viewBox="0 0 24 24"><path d="M12 2l3 7h7l-5 4 2 7-7-4-7 4 2-7-5-4h7z"/></svg><span>🤖 AI Smart Picks</span></a>
     <a class="nav-item" data-page="journal"><svg viewBox="0 0 24 24"><path d="M5 4h11a3 3 0 013 3v13H8a3 3 0 01-3-3zM5 17a3 3 0 013-3h11"/></svg><span>Trading Journal</span></a>
     <a class="nav-item" data-page="learn"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l6 3.5-6 3.5z"/></svg><span>Learn</span></a>
     <div class="nav-label">ACCOUNT</div>
@@ -32,7 +33,7 @@
       <button class="icon-btn menu-btn" id="menuBtn" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
       <div class="brand">OrderUnlock <span class="live"><i></i>LIVE</span></div>
       <div class="top-right">
-        <button class="top-search" id="topSearch" aria-label="Search stocks"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span>Search stocks</span><kbd>/</kbd></button>
+        <button class="top-search" id="topSearch" aria-label="Search stocks"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span>Search stocks</span><span class="stock-count" id="stockCount">—</span><kbd>/</kbd></button>
         <span class="phase-pill" id="phasePill" title=""></span>
         <span class="mkt-pill" data-mkt><i></i><b>Market</b></span>
         <div class="seg theme-seg"><button data-set-theme="light" aria-label="Light">☀</button><button data-set-theme="dark" aria-label="Dark">☾</button></div>
@@ -71,7 +72,7 @@
       </section>
 
       <section class="sec">
-        <div class="sec-h"><h2 class="sm">SECTORS</h2><span class="muted" id="nSectors"></span></div>
+        <div class="sec-h"><h2 class="sm">SECTORS</h2><span class="muted" id="nSectors">— SECTORS</span></div>
         <div class="sectors" id="sectors"></div>
       </section>
 
@@ -101,6 +102,7 @@
     </main>
 
     <main id="signals" class="page hidden"></main>
+    <main id="smart-picks" class="page hidden"></main>
     <main id="journal" class="page hidden"></main>
     <main id="learn" class="page hidden"></main>
     <main id="settings" class="page hidden"></main>

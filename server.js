@@ -3,12 +3,15 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { allStocks, INDICES } from './lib/universe.js';
+import { INDICES, fetchAllStocks } from './lib/universe.js';
 import { Feed } from './lib/feed.js';
 import { analyze, seriesFor, profile } from './lib/engine.js';
 import { OpenInterest } from './lib/oi.js';
 import { buildPlan, sessionPhase, replayORB } from './lib/plans.js';
 import { SignalTracker } from './lib/signals.js';
+import { Journal } from './lib/journal.js';
+import { SelfLearningModel } from './lib/ml_picker.js';
+import { checkAndSyncUniverse } from './lib/sync_service.js';
 import { Logos } from './lib/logos.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -22,19 +25,16 @@ try {
 const PORT = Number(process.env.PORT) || 4173;
 const CONTENDERS = 24;
 
-const stocks = allStocks();
-const sectorOf = new Map(stocks.map((s) => [s.sym, s.sector]));
-const feed = new Feed([...stocks.map((s) => s.sym), ...Object.values(INDICES)]);
-const DATA = path.join(ROOT, 'data');
-fs.mkdirSync(DATA, { recursive: true });
-const signals = new SignalTracker(DATA);
-const logos = new Logos(path.join(DATA, 'logos'));
-const plans = new Map(); // sym -> { story, plan }
-const oi = new OpenInterest(stocks.map((s) => s.sym), {
-  apiKey: process.env.UPSTOX_API_KEY, apiSecret: process.env.UPSTOX_API_SECRET,
-  redirectUri: process.env.UPSTOX_REDIRECT_URI || `http://localhost:${PORT}/auth/upstox/callback`,
-  tokenFile: path.join(ROOT, '.upstox-token.json'),
-});
+// All feed/OI instances are created inside the async init after the universe is fetched.
+/** @type {Array<{sym:string,sector:string}>} */ let stocks;
+/** @type {Map<string,string>} */               let sectorOf;
+/** @type {import('./lib/feed.js').Feed} */      let feed;
+/** @type {import('./lib/oi.js').OpenInterest}*/ let oi;
+/** @type {import('./lib/signals.js').SignalTracker} */ let signals;
+/** @type {import('./lib/journal.js').Journal} */       let journal;
+/** @type {import('./lib/ml_picker.js').SelfLearningModel} */ let mlModel;
+/** @type {import('./lib/logos.js').Logos} */   let logos;
+/** @type {Map<string,any>} */                  let plans;
 
 // ---- market clock (IST) -------------------------------------------------
 function marketStatus(now = new Date()) {
@@ -61,10 +61,7 @@ function rebuild() {
     const a = analyze(sym, feed.candles.get(sym), q, o);
     if (a) analysis.set(sym, a);
     const prev = analysis.get(sym);
-    const pl = prev ? buildPlan(prev, feed.candles.get(sym), q, o) : null;
-    if (pl) plans.set(sym, pl);
     rows.push({
-      ...(pl ? { plan: (({ setup, side, state, entry, stop, t1, t2, rr, conf, action }) => ({ setup, side, state, entry, stop, t1, t2, rr, conf, action }))(pl.plan) } : {}),
       sym, sector, name: feed.names.get(sym) || sym,
       price: q.price, prev: q.prevClose, chg: ((q.price - q.prevClose) / q.prevClose) * 100,
       tickDir: Math.sign(q.price - q.prevPrice),
@@ -76,6 +73,30 @@ function rebuild() {
         dayHigh: prev.dayHigh, dayLow: prev.dayLow,
       } : { score: 0, bias: 'neutral' }),
     });
+  }
+
+  // Calculate sector momentum (average % change per sector)
+  const sectorMomentum = new Map();
+  for (const row of rows) {
+    if (!sectorMomentum.has(row.sector)) {
+      sectorMomentum.set(row.sector, { sum: 0, count: 0 });
+    }
+    const stat = sectorMomentum.get(row.sector);
+    stat.sum += row.chg;
+    stat.count += 1;
+  }
+  for (const [sector, stat] of sectorMomentum.entries()) {
+    sectorMomentum.set(sector, stat.sum / stat.count);
+  }
+
+  // Build plans with sector momentum
+  for (const row of rows) {
+    const sectorAvg = sectorMomentum.get(row.sector) || 0;
+    const pl = analysis.get(row.sym) ? buildPlan(analysis.get(row.sym), feed.candles.get(row.sym), feed.quotes.get(row.sym), oi.data.get(row.sym), Date.now() / 1000, row.sector, sectorAvg) : null;
+    if (pl) {
+      plans.set(row.sym, pl);
+      row.plan = (({ setup, side, state, entry, stop, t1, t2, rr, conf, action }) => ({ setup, side, state, entry, stop, t1, t2, rr, conf, action }))(pl.plan);
+    }
   }
   // Rank each side by conviction.
   const bulls = rows.filter((r) => r.score > 0).sort((a, b) => b.score - a.score);
@@ -95,6 +116,18 @@ function rebuild() {
     const q = feed.quotes.get(y);
     if (q) idx[name] = { price: q.price, chg: ((q.price - q.prevClose) / q.prevClose) * 100 };
   }
+
+  // ---- journal: record signals + plans (throttled) ----------------------
+  journal.recordSignals(signals.list, feed.quotes, idx, sectorOf);
+  if (!rebuild._planTick) rebuild._planTick = 0;
+  if (++rebuild._planTick % 60 === 0) {             // every ~60 s
+    journal.recordPlans(rows, idx);
+  }
+  if (!rebuild._snapTick) rebuild._snapTick = 0;
+  if (++rebuild._snapTick % 900 === 0) {             // every ~15 min
+    journal.recordSnapshot(rows, idx);
+  }
+
   state = {
     ts: Date.now(), market: marketStatus(), lastTick: feed.lastTick,
     asOf: Math.max(0, ...rows.map((r) => feed.quotes.get(r.sym).ts)) * 1000,
@@ -140,7 +173,33 @@ const server = http.createServer((req, res) => {
     logos.get(sym).then(({ type, body }) => { res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'public, max-age=604800' }); res.end(body); });
     return;
   }
-  if (url.pathname === '/api/oi/status') return json(res, oi.status());
+  if (url.pathname === '/api/smart-picks') {
+    // Compute sector momentum map from current state stocks
+    const sectorMap = new Map();
+    for (const r of (state.stocks || [])) {
+      const cur = sectorMap.get(r.sector) || { sum: 0, count: 0 };
+      cur.sum += r.chg;
+      cur.count++;
+      sectorMap.set(r.sector, cur);
+    }
+    const sectorMom = new Map();
+    for (const [sec, cur] of sectorMap.entries()) {
+      sectorMom.set(sec, cur.count ? cur.sum / cur.count : 0);
+    }
+    const picks = mlModel.getSmartPicks(state.stocks || [], sectorMom);
+    return json(res, { picks, weights: mlModel.weights, count: picks.length });
+  }
+  
+  if (url.pathname === '/api/journal') {
+    const date = url.searchParams.get('date') || journal.date;
+    const day = journal.getDay(date);
+    return json(res, { date, days: journal.listDays(), day, stats: journal.getStats() });
+  }
+  if (url.pathname === '/api/journal/export') {
+    const rows = journal.exportTrainingData();
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify(rows, null, 2));
+  }
   if (url.pathname === '/api/signals') {
     const replay = [];
     for (const { sym, sector } of stocks) {
@@ -186,7 +245,7 @@ const server = http.createServer((req, res) => {
   if (!file.startsWith(path.join(ROOT, 'public'))) { res.writeHead(403); return res.end(); }
   fs.readFile(file, (err, buf) => {
     if (err) { // SPA fallback
-      return fs.readFile(path.join(ROOT, 'public', 'index.html'), (e2, b2) => { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(b2); });
+      return fs.readFile(path.join(ROOT, 'public', 'index.html'), (_, b2) => { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(b2); });
     }
     res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
     res.end(buf);
@@ -199,14 +258,55 @@ function broadcast(event, data) {
 }
 
 (async () => {
-  console.log('OrderUnlock: loading NSE universe…');
+  console.log('OrderUnlock: loading NSE universe...');
+
+  // Fetch live F&O universe from Angel scrip master (falls back to hardcoded on error).
+  stocks = await fetchAllStocks();
+  sectorOf = new Map(stocks.map((s) => [s.sym, s.sector]));
+  console.log(`F&O universe: ${stocks.length} symbols`);
+
+  const DATA = path.join(ROOT, 'data');
+  fs.mkdirSync(DATA, { recursive: true });
+  feed    = new Feed([...stocks.map((s) => s.sym), ...Object.values(INDICES)]);
+  signals = new SignalTracker(DATA);
+  journal = new Journal(DATA);
+  mlModel = new SelfLearningModel(DATA);
+  mlModel.train(); // Train on historical journal data on startup
+  logos   = new Logos(path.join(DATA, 'logos'));
+
+  // Run initial background sync for fno-universe.json & last-sync.txt
+  checkAndSyncUniverse(DATA);
+  // Schedule daily sync check after market hours (every 6 hours)
+  setInterval(() => checkAndSyncUniverse(DATA), 6 * 60 * 60 * 1000);
+  plans   = new Map();
+  oi      = new OpenInterest(stocks.map((s) => s.sym), {
+    apiKey: process.env.UPSTOX_API_KEY, apiSecret: process.env.UPSTOX_API_SECRET,
+    redirectUri: process.env.UPSTOX_REDIRECT_URI || `http://localhost:${PORT}/auth/upstox/callback`,
+    tokenFile: path.join(ROOT, '.upstox-token.json'),
+  });
+
   const boot = await feed.bootstrap();
   console.log(`Live symbols: ${boot.live}. Dropped: ${boot.dropped.join(', ') || 'none'}`);
   feed.runSpark();
   feed.runCandles();
   oi.run().catch((e) => console.warn('OI feed stopped:', e.message));
+
+  // Schedule periodic universe updates (every 6 hours).
+  // Feed/OI can't be hot-swapped, so we just refresh stocks/sectorOf for the
+  // rebuild() loop; newly added symbols get picked up on the next restart.
+  setInterval(async () => {
+    try {
+      const next = await fetchAllStocks();
+      stocks  = next;
+      sectorOf = new Map(stocks.map((s) => [s.sym, s.sector]));
+      console.log(`Universe refreshed: ${stocks.length} symbols`);
+    } catch (e) {
+      console.warn('Universe refresh failed:', e.message);
+    }
+  }, 6 * 60 * 60 * 1000);
+
   rebuild();
   setInterval(() => { rebuild(); broadcast('state', state); }, 1000);
   setInterval(() => broadcast('flow', flowPayload()), 15000);
-  server.listen(PORT, () => console.log(`OrderUnlock running → http://localhost:${PORT}`));
+  server.listen(PORT, () => console.log(`OrderUnlock running -> http://localhost:${PORT}`));
 })();
