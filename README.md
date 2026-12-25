@@ -85,13 +85,16 @@ An average win was 46% of the premium and an average loss 28%. **This is promisi
 
 ### Order flow
 
-The **Order Flow** page shows what happened inside each 5-minute candle: shares bought at the ask against shares sold at the bid, price by price, with a running total, unusually large trades, imbalances and absorption (heavy selling that failed to push price down, or the reverse).
+The **Order Flow** page shows what happened inside each candle: shares bought at the ask against shares sold at the bid, price by price. Choose 1, 3, 5 or 15 minutes, and shares or the near-month future. An open stock updates every second.
 
-- **Live:** with Angel One connected, the app records every F&O stock from 09:15 using the best bid and ask in the live feed. The feed sends snapshots a few times a second, so fast trades are grouped.
-- **Estimated:** candles the app did not see are split by where each 1-minute candle closed in its range. They are marked `est` and never used to claim absorption.
+- **Per candle:** net buying with its highest and lowest point, running total, busiest price (POC), 70% value area, VWAP, 3× imbalances, order-book pressure and big trades. The day also gets a volume profile and the stacked-imbalance and sweep zones that still hold.
+- **20 signals**, each marked with where its rule comes from. *Published rule* and *scaled* follow Valtos (Orderflows), GoCharting, TradingView and TradeDevils documentation. *Our own rule* means the vendor describes the idea but does not publish the formula (market weakness, prominent POC, POC slingshot, delta tail, absorption, hidden orders). **None has been tested for profit on NSE stocks.**
+- **Live:** Angel One sends snapshots, not every trade. The page shows the measured delay, how often each stock updates, and how much volume was seen trade by trade. The rest is placed using the last trade and the five best waiting prices.
+- **Sweeps** are found when three or more waiting prices are taken at once by enough volume to have filled them. `node scripts/check-orderflow.js` measures this on simulated trades: 97% or more of alerts were real, but only 23–59% of sweeps were found. Net buying per 5-minute candle was off by 2–4% of volume. Real NSE accuracy may differ.
+- **Estimated:** minutes the app did not see are split by where each 1-minute candle closed in its range. They are marked `est` and never produce signals.
 - **Who is behind it:** NSE does not publish that during the day. After the close, **Money Flow** shows open positions of FIIs, DIIs, brokers and clients, and bulk and block deals with names.
 
-Each session is kept in `data/flow/`, so order flow can be tested as a model input once enough days exist.
+Each session is kept in `data/flow/` (about 5–10 MB a day for shares and futures, the last 60 sessions in full), so order flow can be tested as a model input once enough days exist.
 
 ### AI Smart Picks
 
@@ -205,7 +208,9 @@ lib/ml/           features, ridge regression, signal replay, bundled model (scri
 lib/ml_picker.js  scores live plans, retrains after each session
 lib/market.js     daily NSE files (lib/nse.js) and per-stock context; lib/db.js stores them in SQLite
 lib/stream.js     Angel One WebSocket feed (best bid/ask, volume, OI); runs 08:55-15:45 on trading days
-lib/orderflow.js  footprints, net buying, absorption; estimates for unseen candles
+lib/orderflow.js  records 1-minute footprints from the live feed; estimates for unseen minutes
+lib/flow_signals.js  value area, imbalances, VWAP, volume profile and the order-flow signals
+scripts/check-orderflow.js  measures order-flow accuracy on simulated trades
 lib/live_options.js  live option chains and the 5-minute OI record
 lib/daily_pick.js the daily option pick: choose, follow, carry, exit, record
 lib/ml/orb.js, optsim.js, bs.js  breakout features, option trade simulator, option pricing (shared by app and backtest)
@@ -231,7 +236,7 @@ public/           vanilla JS + canvas (app.js, pipeline.js, charts.js, one modul
 | `GET /api/options/:sym?expiry=` | Chain, PCR, max pain |
 | `GET /api/pivots/:sym`, `/api/fo`, `/api/flows`, `/api/vix`, `/api/global`, `/api/calendar`, `/api/radar` | Market data |
 | `GET /api/daily-pick`, `/api/daily-pick/example` | Today’s option pick, open trades, record, backtest report; the last session replayed |
-| `GET /api/orderflow`, `/api/orderflow/:sym` | Order-flow board; footprints for one stock |
+| `GET /api/orderflow`, `/api/orderflow/:sym?iv=1\|3\|5\|15&k=eq\|fut&since=` | Order-flow board; footprints and signals for one stock, in shares or futures |
 | `GET /api/live-chain/:sym`, `/api/oi-timeline/:idx` | Live option chain; recorded index open interest |
 | `GET /api/rotation?every=day\|week`, `/api/premarket`, `/api/participants`, `/api/accumulation`, `/api/deals`, `/api/bans`, `/api/delivery/:sym`, `/api/mcap`, `/api/candles/:sym?iv=1\|3\|5\|15` | More market data |
 | `GET`, `PUT /api/watchlist` | `{ symbols: [] }` |

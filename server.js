@@ -21,7 +21,7 @@ import { makeProRoutes } from './lib/routes/pro.js';
 import { OrderFlow } from './lib/orderflow.js';
 import { Stream, EX } from './lib/stream.js';
 import { LiveOptions } from './lib/live_options.js';
-import { loadInstruments } from './lib/instruments.js';
+import { loadInstruments, nearFuture } from './lib/instruments.js';
 import { pacer } from './lib/ml/bars.js';
 import { DailyPicker } from './lib/daily_pick.js';
 import { telegram } from './lib/notify.js';
@@ -51,7 +51,7 @@ const CONTENDERS = 24;
 /** @type {MarketData} */                       let market;
 /** @type {SignalTracker} */                    let smart;   // outcomes of the Smart Picks themselves
 let extraRoutes = null, proRoutes = null;
-/** @type {Stream} */ let stream; /** @type {OrderFlow} */ let orderflow; /** @type {LiveOptions} */ let liveOptions; /** @type {DailyPicker} */ let picker;
+/** @type {Stream} */ let stream; /** @type {OrderFlow} */ let orderflow; /** @type {Stream} */ let futStream; /** @type {OrderFlow} */ let futflow; /** @type {LiveOptions} */ let liveOptions; /** @type {DailyPicker} */ let picker;
 let instruments = null; // Angel One tokens for shares and options
 const VIX = '^INDIAVIX';
 
@@ -324,13 +324,17 @@ function broadcast(event, data) {
   // Live order feed (needs Angel One). It runs on trading days from 08:55 to 15:45.
   const known = (s) => sectorOf.has(s);
   stream = new Stream(oi.session); orderflow = new OrderFlow(path.join(DATA, 'flow'));
+  // Futures use their own connection (Angel One allows three), so neither one carries too many instruments.
+  futStream = new Stream(oi.session); futflow = new OrderFlow(path.join(DATA, 'flow'), { name: 'fut' });
   const spot = (s) => feed.quotes.get(INDICES[s] || s)?.price;
   liveOptions = new LiveOptions({ stream, db, getIns: () => instruments, spot, eod: () => market.fo });
   picker = new DailyPicker({ dataDir: DATA, db, market, feed, live: liveOptions, flow: orderflow, sectorOf: () => sectorOf, notify: telegram(), stocks: () => stocks.map((x) => x.sym), niftySym: INDICES.NIFTY });
-  proRoutes = makeProRoutes({ db, market, getState: () => state, known, feed, flow: orderflow, stream, live: liveOptions, session: oi.session, turn: pacer(700), getIns: () => instruments, picker });
-  const symOf = new Map();
-  stream.on((q) => { if (q.ex !== EX.NSE) return; const s = symOf.get(q.token); if (s) orderflow.tick(s, q); });
-  const loadIns = async () => { try { instruments = await loadInstruments(known); symOf.clear(); for (const [s, t] of instruments.eq) symOf.set(t, s); stream.subscribe('shares', EX.NSE, [...symOf.keys()]); } catch (e) { console.warn('Instrument list:', e.message); setTimeout(loadIns, 5 * 60000); } };
+  proRoutes = makeProRoutes({ db, market, getState: () => state, known, feed, flow: orderflow, futflow, stream, futStream, live: liveOptions, session: oi.session, turn: pacer(700), getIns: () => instruments, picker });
+  const symOf = new Map(), futOf = new Map();
+  stream.on((q) => { if (q.ex !== EX.NSE) return; const s = symOf.get(q.token); if (s) orderflow.tick(s, q, Date.now()); });
+  futStream.on((q) => { const s = futOf.get(q.token); if (s) futflow.tick(s, q, Date.now()); });
+  const watchFutures = () => { const near = [...(instruments?.fut.keys() || [])].map((s) => [nearFuture(instruments, s, todayIso()), s]).filter(([f]) => f); futOf.clear(); for (const [f, s] of near) futOf.set(f.token, s); futStream.subscribe('futures', EX.NFO, [...futOf.keys()]); };
+  const loadIns = async () => { try { instruments = await loadInstruments(known); symOf.clear(); for (const [s, t] of instruments.eq) symOf.set(t, s); stream.subscribe('shares', EX.NSE, [...symOf.keys()]); watchFutures(); } catch (e) { console.warn('Instrument list:', e.message); setTimeout(loadIns, 5 * 60000); } };
   loadIns(); setInterval(loadIns, 12 * 3600000);
 
   const boot = await feed.bootstrap();
@@ -369,11 +373,13 @@ function broadcast(event, data) {
   };
   minute(); setInterval(minute, 60000);
 
-  const feedClock = () => {
+  let soon = null; const feedClock = () => {
+    clearTimeout(soon);
     const d = new Date(Date.now() + 19800000), m = d.getUTCHours() * 60 + d.getUTCMinutes(), on = oi.configured && market.isTradingDay(todayIso()) && m >= 535 && m < 945;
-    if (on) stream.start(); else if (stream.state !== 'off') stream.stop();
+    if (on) { stream.start(); if (stream.state === 'live') { watchFutures(); futStream.start(); } else if (futStream.stopped && stream.state === 'connecting') soon = setTimeout(feedClock, 2000); } // one login at a time
+    else for (const s of [stream, futStream]) if (s.state !== 'off') s.stop();
     if (on && instruments) { for (const s of ['NIFTY', 'BANKNIFTY']) liveOptions.watch(s, todayIso()); if (marketStatus() === 'open') liveOptions.record(); }
-    if (m >= 935) orderflow.archive(); orderflow.save();
+    for (const f of [orderflow, futflow]) { if (m >= 935 || f.day < todayIso()) f.archive(); f.save(); }
   };
   feedClock(); setInterval(feedClock, 30000);
   setInterval(() => picker.step(), 5000);

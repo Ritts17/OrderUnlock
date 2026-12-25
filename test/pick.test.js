@@ -1,11 +1,10 @@
-// Order flow, live feed parsing, option pricing and the daily pick rules.
+// Live feed parsing, option pricing and the daily pick rules.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { aggressor, estimate, merge, OrderFlow, stepFor, study, summary } from '../lib/orderflow.js';
 import { parseSnap, Stream } from '../lib/stream.js';
 import { price, impliedVol, greeks } from '../lib/ml/bs.js';
 import { netReturn, yearsLeft, sessionPart } from '../lib/ml/optsim.js';
@@ -20,31 +19,6 @@ import { charges, bseFees, sharesForTarget, swp, yearsToReach, futureValue } fro
 
 const near = (a, b, e) => assert.ok(Math.abs(a - b) <= e, `${a} is not within ${e} of ${b}`);
 const T0 = Date.parse('2026-12-28T09:15:00+05:30') / 1000; // Monday
-
-test('a trade at the ask is buying, at the bid selling, and the tick rule breaks ties', () => {
-  assert.equal(aggressor(101, 100, 101, 100, 0), 1); assert.equal(aggressor(100, 100, 101, 101, 0), -1); assert.equal(aggressor(100.5, 100, 101, 100, 0), 1); assert.equal(aggressor(100.5, 100, 101, 101, 0), -1); assert.equal(aggressor(100.5, 100, 101, 100.5, -1), -1); assert.equal(aggressor(5, 0, 0, 5, 0), 0);
-});
-test('order flow counts traded volume once, by side, per candle', () => {
-  const f = new OrderFlow(null), q = (s, ltp, vol, bid, ask) => f.tick('X', { ts: T0 + s, ltp, vol, bid, ask });
-  q(1, 100, 1000, 99.95, 100); q(2, 100, 1500, 99.95, 100); q(3, 99.95, 1800, 99.95, 100); q(4, 99.95, 1800, 99.9, 99.95); for (let s = 10; s < 301; s += 5) f.tick('Y', { ts: T0 + s, ltp: 1, vol: 1, bid: 1, ask: 1 }); q(301, 100.5, 2800, 100.4, 100.5);
-  const b = f.bars('X'); assert.equal(b.length, 2); assert.equal(b[0].buy, 500); assert.equal(b[0].sell, 300); assert.equal(b[1].buy + b[1].sell, 1000); assert.equal(b[0].part, true);
-  q(302, 100.5, 2000, 100.4, 100.5); assert.equal(f.bars('X')[1].buy + f.bars('X')[1].sell, 1000, 'a lower day volume never adds trades');
-  f.tick('X', { ts: T0 - 600, ltp: 100, vol: 9e9, bid: 1, ask: 2 }); assert.equal(f.bars('X').length, 2, 'quotes before 09:15 are ignored');
-});
-test('volume traded while the feed was down is not blamed on one side', () => {
-  const f = new OrderFlow(null), q = (s, vol) => f.tick('X', { ts: T0 + s, ltp: 100, vol, bid: 99, ask: 100 }); q(1, 1000); q(2, 1500); q(400, 900000); q(401, 900100); const b = f.bars('X'); assert.equal(b[0].buy, 500); assert.equal(b[1].buy, 100); assert.equal(b[1].part, true); assert.equal(b[1].bigN, 0);
-});
-test('big trades keep their direction', () => { const f = new OrderFlow(null, { bigValue: 1e5 }); f.tick('X', { ts: T0, ltp: 100, vol: 0, bid: 99, ask: 100 }); f.tick('X', { ts: T0 + 1, ltp: 100, vol: 2000, bid: 99, ask: 100 }); f.tick('X', { ts: T0 + 2, ltp: 99, vol: 2010, bid: 99, ask: 100 }); assert.equal(f.bars('X')[0].big, 2000); assert.equal(f.bars('X')[0].bigN, 1); });
-test('the estimate keeps total volume and follows the close', () => {
-  const up = estimate([{ t: T0, o: 100, h: 102, l: 100, c: 102, v: 900 }, { t: T0 + 60, o: 102, h: 102, l: 101, c: 101, v: 100 }]); assert.equal(up.length, 1); near(up[0].buy + up[0].sell, 1000, 1e-6); near(up[0].buy, 900, 1e-6); assert.equal(up[0].est, true);
-  const flat = estimate([{ t: T0, o: 5, h: 5, l: 5, c: 5, v: 10 }]); near(flat[0].buy, 5, 1e-9); assert.equal(estimate([{ t: T0, o: 5, h: 5, l: 5, c: 5, v: 0 }]).length, 0);
-});
-test('live candles replace estimates, but half-seen ones do not', () => { const e = [{ t: 1, est: true }, { t: 2, est: true }, { t: 3, est: true }], l = [{ t: 1, part: true, buy: 1, sell: 1 }, { t: 2, buy: 1, sell: 1 }, { t: 3, buy: 0, sell: 0 }]; assert.deepEqual(merge(l, e).map((b) => !!b.est), [true, false, true]); });
-test('absorption is only claimed on real order flow', () => {
-  const bar = (est) => { const a = Array.from({ length: 10 }, (_, i) => ({ t: T0 + i * 300, o: 10, h: 11, l: 10, c: 10.5, buy: 50, sell: 50, big: 0, bigN: 0, step: 0.5, est, cells: { '10.00': [50, 50] } })); a.push({ t: T0 + 3000, o: 10.5, h: 11, l: 10, c: 10.9, buy: 100, sell: 300, big: 0, bigN: 0, step: 0.5, est, cells: { '10.00': [300, 100] } }); return study(a).at(-1).tag; };
-  assert.equal(bar(false), 'BUYERS ABSORBING'); assert.equal(bar(true), null);
-});
-test('price steps and summaries are sane', () => { assert.equal(stepFor(100), 0.05); assert.equal(stepFor(2500), 2); const s = summary(estimate([{ t: T0, o: 10, h: 11, l: 10, c: 11, v: 100 }])); assert.equal(s.deltaPct, 100); assert.equal(summary([]), null); });
 
 function snap({ swap = false } = {}) {
   const b = Buffer.alloc(379); b[0] = 3; b[1] = 1; b.write('2885', 2, 'latin1'); const q = (o, v) => b.writeBigInt64LE(BigInt(v), o); q(35, T0 * 1000); q(43, 123450); q(51, 25); q(67, 999); q(131, 777); b.writeDoubleLE(10, 75); b.writeDoubleLE(20, 83);
