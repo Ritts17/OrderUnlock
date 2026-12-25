@@ -8,21 +8,43 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/tools.css" />
 </head>
 <body>
   <!-- desktop rail / mobile drawer -->
   <aside id="nav" class="nav">
     <div class="nav-brand"><img src="/logo.svg" alt="" /><span>OrderUnlock</span></div>
     <a class="nav-item active" data-page="home"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg><span>Scanner</span><i class="live-dot"></i><em>LIVE</em></a>
+    <a class="nav-item" data-page="daily-pick"><svg viewBox="0 0 24 24"><path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z"/></svg><span>Daily Option Pick</span></a>
     <a class="nav-item" data-page="signals"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span>Signals &amp; Plans</span></a>
+    <a class="nav-item" data-page="orderflow"><svg viewBox="0 0 24 24"><path d="M5 5h6v4H5zM5 11h9v4H5zM5 17h4v3H5zM17 5h2M17 11h2M14 17h5"/></svg><span>Order Flow</span></a>
+    <div class="nav-label">MARKET</div>
+    <a class="nav-item" data-page="premarket"><svg viewBox="0 0 24 24"><path d="M4 18h16M6 14a6 6 0 0112 0M12 4v3M4.5 7.5l2 2M19.5 7.5l-2 2"/></svg><span>Pre-Market</span></a>
+    <a class="nav-item" data-page="watchlist"><svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.8 6.3.8-4.6 4.3 1.2 6.2-5.6-3.1-5.6 3.1 1.2-6.2L3 9.6l6.3-.8z"/></svg><span>Watchlist</span></a>
+    <a class="nav-item" data-page="screener"><svg viewBox="0 0 24 24"><path d="M4 5h16l-6 8v6l-4-2v-4z"/></svg><span>F&amp;O Screener</span></a>
+    <a class="nav-item" data-page="heatmap"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z"/></svg><span>Heatmap &amp; Replay</span></a>
+    <a class="nav-item" data-page="radar"><svg viewBox="0 0 24 24"><path d="M12 12l6-6M12 3a9 9 0 109 9M12 7a5 5 0 105 5"/></svg><span>Momentum Radar</span></a>
+    <a class="nav-item" data-page="rotation"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M15 6l3 3M6 15l3 3"/></svg><span>Sector Rotation</span></a>
+    <a class="nav-item" data-page="zones"><svg viewBox="0 0 24 24"><path d="M3 7h18v4H3zM3 15h12v3H3z"/></svg><span>Zone Board</span></a>
+    <a class="nav-item" data-page="options"><svg viewBox="0 0 24 24"><path d="M4 20V10M9 20V4M14 20v-8M19 20V7"/></svg><span>Options &amp; Max Pain</span></a>
+    <a class="nav-item" data-page="options-lab"><svg viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 002 3h10a2 2 0 002-3l-5-9V3"/></svg><span>Options Lab</span></a>
+    <a class="nav-item" data-page="oi-timeline"><svg viewBox="0 0 24 24"><path d="M4 4v16h16M7 15l4-5 3 3 5-7"/></svg><span>OI Timeline</span></a>
+    <a class="nav-item" data-page="money-flow"><svg viewBox="0 0 24 24"><path d="M7 4h10M7 8h10M9 4c6 0 6 8 0 8H7l7 8"/></svg><span>Money Flow</span></a>
+    <a class="nav-item" data-page="market"><svg viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-9M15 6h6v6"/></svg><span>Market Data</span></a>
+    <a class="nav-item" data-page="fo"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>F&amp;O Stocks</span></a>
+    <a class="nav-item" data-page="calendar"><svg viewBox="0 0 24 24"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/></svg><span>Calendar</span></a>
+    <a class="nav-item" data-page="tools"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg><span>All Tools</span></a>
     <div class="nav-label">GROW</div>
     <a class="nav-item" data-page="smart-picks"><svg viewBox="0 0 24 24"><path d="M12 2l3 7h7l-5 4 2 7-7-4-7 4 2-7-5-4h7z"/></svg><span>🤖 AI Smart Picks</span></a>
     <a class="nav-item" data-page="journal"><svg viewBox="0 0 24 24"><path d="M5 4h11a3 3 0 013 3v13H8a3 3 0 01-3-3zM5 17a3 3 0 013-3h11"/></svg><span>Trading Journal</span></a>
+    <a class="nav-item" data-page="trades"><svg viewBox="0 0 24 24"><path d="M4 7h13l-3-3M20 17H7l3 3"/></svg><span>My Trades</span></a>
+    <a class="nav-item" data-page="calculators"><svg viewBox="0 0 24 24"><path d="M6 3h12v18H6zM9 7h6M9 12h.01M12 12h.01M15 12h.01M9 16h.01M12 16h.01M15 16h.01"/></svg><span>Calculators</span></a>
     <a class="nav-item" data-page="learn"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l6 3.5-6 3.5z"/></svg><span>Learn</span></a>
     <div class="nav-label">ACCOUNT</div>
     <a class="nav-item" data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg><span>Settings</span></a>
     <div class="nav-foot">
       <div class="free-card"><b>Everything unlocked</b><small>All features free · no plans</small></div>
+      <div class="legal"><a data-info="disclaimer">Disclaimer</a><a data-info="terms">Terms</a><a data-info="privacy">Privacy</a><a data-info="contact">Contact</a></div>
       <div class="row"><span class="mkt-pill" data-mkt><i></i><b>Market</b></span><button class="theme-btn" data-theme-toggle aria-label="Toggle theme">◐</button></div>
     </div>
   </aside>
@@ -102,9 +124,9 @@
     </main>
 
     <main id="signals" class="page hidden"></main>
-    <main id="smart-picks" class="page hidden"></main>
     <main id="journal" class="page hidden"></main>
     <main id="learn" class="page hidden"></main>
+    <main id="tool" class="page hidden"></main>
     <main id="settings" class="page hidden"></main>
   </div>
 

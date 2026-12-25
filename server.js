@@ -13,9 +13,22 @@ import { Journal } from './lib/journal.js';
 import { SelfLearningModel } from './lib/ml_picker.js';
 import { checkAndSyncUniverse } from './lib/sync_service.js';
 import { Logos } from './lib/logos.js';
+import { openDb } from './lib/db.js';
+import { MarketData, todayIso } from './lib/market.js';
+import { makeExtraRoutes } from './lib/routes/extra.js';
+import { detect, record } from './lib/momentum.js';
+import { makeProRoutes } from './lib/routes/pro.js';
+import { OrderFlow } from './lib/orderflow.js';
+import { Stream, EX } from './lib/stream.js';
+import { LiveOptions } from './lib/live_options.js';
+import { loadInstruments, nearFuture } from './lib/instruments.js';
+import { pacer } from './lib/ml/bars.js';
+import { DailyPicker } from './lib/daily_pick.js';
+import { telegram } from './lib/notify.js';
+import { completeDaily, dailyContext, istDay } from './lib/ml/features.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-// minimal .env loader (UPSTOX_API_KEY, UPSTOX_API_SECRET, UPSTOX_REDIRECT_URI, PORT)
+// minimal .env loader (ANGEL_API_KEY, ANGEL_CLIENT_CODE, ANGEL_PASSWORD, ANGEL_TOTP_SECRET, PORT)
 try {
   for (const line of fs.readFileSync(path.join(ROOT, '.env'), 'utf8').split('\n')) {
     const m = line.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/);
@@ -35,16 +48,24 @@ const CONTENDERS = 24;
 /** @type {import('./lib/ml_picker.js').SelfLearningModel} */ let mlModel;
 /** @type {import('./lib/logos.js').Logos} */   let logos;
 /** @type {Map<string,any>} */                  let plans;
+/** @type {MarketData} */                       let market;
+/** @type {SignalTracker} */                    let smart;   // outcomes of the Smart Picks themselves
+let extraRoutes = null, proRoutes = null;
+/** @type {Stream} */ let stream; /** @type {OrderFlow} */ let orderflow; /** @type {Stream} */ let futStream; /** @type {OrderFlow} */ let futflow; /** @type {LiveOptions} */ let liveOptions; /** @type {DailyPicker} */ let picker;
+let instruments = null; // Angel One tokens for shares and options
+const VIX = '^INDIAVIX';
 
 // ---- market clock (IST) -------------------------------------------------
 function marketStatus(now = new Date()) {
   const ist = new Date(now.getTime() + (330 + now.getTimezoneOffset()) * 60000);
   const d = ist.getDay(), m = ist.getHours() * 60 + ist.getMinutes();
-  if (d === 0 || d === 6) return 'closed';
+  if (d === 0 || d === 6 || market?.isHoliday(todayIso())) return 'closed';
   if (m >= 555 && m < 930) return 'open';
   if (m >= 540 && m < 555) return 'pre-open';
   return 'closed';
 }
+
+const phaseNow = () => (market?.isHoliday(todayIso()) ? { ...sessionPhase(), id: 'closed', label: 'Market holiday', tip: 'NSE is closed today.', canEnter: false } : sessionPhase());
 
 // ---- state -------------------------------------------------------------
 let state = { ts: 0, stocks: [] };
@@ -109,13 +130,24 @@ function rebuild() {
     if (cs) r.profile = profile(cs.slice(-75), 20);
   }
 
+  // Score live plans with the Smart Picks model.
+  const prevOf = (y, q) => market.indexPrev(y, istDay(q.ts)) || q.prevClose;
+  const nq = feed.quotes.get(INDICES.NIFTY), nifty = nq?.closes.length ? { chg: (nq.price / prevOf(INDICES.NIFTY, nq) - 1) * 100, fromOpen: (nq.price / nq.closes[0] - 1) * 100 } : null;
+  for (const row of rows) {
+    if (row.plan?.state !== 'TRIGGERED' && row.plan?.state !== 'ARMED') continue;
+    const candles = feed.candles.get(row.sym);
+    row.ml = mlModel.scoreTrade({ analysis: analysis.get(row.sym), plan: row.plan, candles, quote: feed.quotes.get(row.sym), daily: dailyFor(row.sym, istDay(candles.at(-1).t)), nifty });
+  }
   signals.update(rows);
+  smart.update(rows.map((r) => (r.ml?.pick ? { sym: r.sym, price: r.price, ml: r.ml, plan: { setup: r.plan.setup, side: r.plan.side, state: 'TRIGGERED', conf: 100, stop: r.ml.levels.stop, t1: r.ml.levels.t1, t2: r.ml.levels.t2, riskPerShare: r.ml.levels.risk } } : { sym: r.sym, price: r.price })));
 
   const idx = {};
   for (const [name, y] of Object.entries(INDICES)) {
     const q = feed.quotes.get(y);
-    if (q) idx[name] = { price: q.price, chg: ((q.price - q.prevClose) / q.prevClose) * 100 };
+    if (q) { const p = prevOf(y, q); idx[name] = { price: q.price, chg: (q.price / p - 1) * 100 }; }
   }
+
+  const vix = feed.quotes.get(VIX);
 
   // ---- journal: record signals + plans (throttled) ----------------------
   journal.recordSignals(signals.list, feed.quotes, idx, sectorOf);
@@ -132,9 +164,17 @@ function rebuild() {
     ts: Date.now(), market: marketStatus(), lastTick: feed.lastTick,
     asOf: Math.max(0, ...rows.map((r) => feed.quotes.get(r.sym).ts)) * 1000,
     counts: { total: rows.length, bull: bulls.length, bear: bears.length },
-    oi: oi.status(), session: sessionPhase(), signals: signals.summary(),
-    indices: idx, stocks: rows,
+    oi: oi.status(), feed: stream?.status(), session: phaseNow(), signals: signals.summary(),
+    indices: idx, vix: vix ? { price: vix.price, chg: (vix.price / prevOf(VIX, vix) - 1) * 100 } : null, stocks: rows,
   };
+}
+
+// Daily context per stock, computed once per session day.
+const dailyCache = new Map();
+function dailyFor(sym, day) {
+  const bars = market.daily.get(sym), c = dailyCache.get(sym);
+  if (c && c.day === day && c.bars === bars) return c.ctx;
+  const ctx = dailyContext(completeDaily(bars, feed.candles.get(sym), day), day); dailyCache.set(sym, { day, bars, ctx }); return ctx;
 }
 
 function flowPayload() {
@@ -158,7 +198,12 @@ function json(res, body) {
 }
 
 const server = http.createServer((req, res) => {
+  route(req, res).catch((e) => { console.warn('request failed:', e.message); if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' }); res.end('{"error":"internal error"}'); });
+});
+async function route(req, res) {
   const url = new URL(req.url, 'http://x');
+  if (extraRoutes && await extraRoutes(req, res, url)) return;
+  if (proRoutes && await proRoutes(req, res, url)) return;
   if (url.pathname === '/api/stream') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`);
@@ -174,22 +219,13 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (url.pathname === '/api/smart-picks') {
-    // Compute sector momentum map from current state stocks
-    const sectorMap = new Map();
-    for (const r of (state.stocks || [])) {
-      const cur = sectorMap.get(r.sector) || { sum: 0, count: 0 };
-      cur.sum += r.chg;
-      cur.count++;
-      sectorMap.set(r.sector, cur);
-    }
-    const sectorMom = new Map();
-    for (const [sec, cur] of sectorMap.entries()) {
-      sectorMom.set(sec, cur.count ? cur.sum / cur.count : 0);
-    }
-    const picks = mlModel.getSmartPicks(state.stocks || [], sectorMom);
-    return json(res, { picks, weights: mlModel.weights, count: picks.length });
+    const view = (r) => ({ sym: r.sym, name: r.name, sector: r.sector, price: r.price, chg: r.chg, plan: r.plan, ml: r.ml, similar: mlModel.similar(r.ml.z), ban: !!market.ctx.get(r.sym)?.ban });
+    const picks = mlModel.getSmartPicks(state.stocks);
+    const near = state.stocks.filter((r) => r.ml && !r.ml.pick && r.ml.z >= 0.5).sort((x, y) => y.ml.z - x.ml.z).slice(0, 10);
+    const cost = mlModel.status().cost ?? 0;
+    const today = smart.list.map((t) => ({ sym: t.sym, setup: t.setup, side: t.side, at: t.at, entry: t.entry, stop: t.stop, t1: t.t1, exit: t.exit, status: t.status, closed: !!t.closed, z: t.z, r: t.r, net: +(t.r * (t.risk / t.entry) * 100 - cost).toFixed(2) }));
+    return json(res, { picks: picks.map(view), near: near.map(view), today, date: smart.date, model: mlModel.status(), session: phaseNow(), count: picks.length });
   }
-  
   if (url.pathname === '/api/journal') {
     const date = url.searchParams.get('date') || journal.date;
     const day = journal.getDay(date);
@@ -209,24 +245,20 @@ const server = http.createServer((req, res) => {
     const done = replay.filter((x) => !/RUNNING/.test(x.outcome));
     const wins = done.filter((x) => x.r > 0).length;
     return json(res, {
-      summary: signals.summary(), list: signals.list, session: sessionPhase(),
+      summary: signals.summary(), list: signals.list, session: phaseNow(),
       plans: state.stocks.filter((r) => r.plan).map((r) => ({ sym: r.sym, sector: r.sector, price: r.price, chg: r.chg, score: r.score, ...r.plan })),
       replay: replay.sort((x, y) => y.r - x.r),
       replaySummary: { trades: replay.length, closed: done.length, wins, losses: done.length - wins, winRate: done.length ? Math.round((wins / done.length) * 100) : null, totalR: +replay.reduce((t, x) => t + x.r, 0).toFixed(2), avgR: replay.length ? +(replay.reduce((t, x) => t + x.r, 0) / replay.length).toFixed(2) : 0 },
     });
   }
-  if (url.pathname === '/auth/upstox') {
-    if (!oi.configured) { res.writeHead(400, { 'Content-Type': 'text/plain' }); return res.end('Add UPSTOX_API_KEY and UPSTOX_API_SECRET to .env, then restart.'); }
-    res.writeHead(302, { Location: oi.authUrl() }); return res.end();
-  }
-  if (url.pathname === '/auth/upstox/callback') {
-    const code = url.searchParams.get('code');
-    oi.exchangeCode(code || '')
-      .then(() => { res.writeHead(302, { Location: '/?upstox=connected' }); res.end(); })
-      .catch((e) => { res.writeHead(400, { 'Content-Type': 'text/plain' }); res.end(`Upstox login failed: ${e.message}`); });
+  if (url.pathname === '/api/oi/status') return json(res, oi.status());
+  if (url.pathname === '/auth/angel/login') {
+    oi.login()
+      .then(() => { res.writeHead(302, { Location: '/#settings' }); res.end(); })
+      .catch((e) => { res.writeHead(400, { 'Content-Type': 'text/plain' }); res.end(`Angel One login failed: ${e.message}`); });
     return;
   }
-  if (url.pathname === '/auth/upstox/logout') { oi.logout(); res.writeHead(302, { Location: '/' }); return res.end(); }
+  if (url.pathname === '/auth/angel/logout') { oi.logout(); res.writeHead(302, { Location: '/' }); return res.end(); }
   if (url.pathname === '/api/flow') return json(res, flowPayload());
   if (url.pathname.startsWith('/api/stock/')) {
     const sym = decodeURIComponent(url.pathname.slice(11));
@@ -250,7 +282,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
     res.end(buf);
   });
-});
+}
 
 function broadcast(event, data) {
   const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -265,13 +297,17 @@ function broadcast(event, data) {
   sectorOf = new Map(stocks.map((s) => [s.sym, s.sector]));
   console.log(`F&O universe: ${stocks.length} symbols`);
 
-  const DATA = path.join(ROOT, 'data');
+  const DATA = process.env.DATA_DIR || path.join(ROOT, 'data');
   fs.mkdirSync(DATA, { recursive: true });
-  feed    = new Feed([...stocks.map((s) => s.sym), ...Object.values(INDICES)]);
+  feed    = new Feed([...stocks.map((s) => s.sym), ...Object.values(INDICES), VIX]);
   signals = new SignalTracker(DATA);
   journal = new Journal(DATA);
   mlModel = new SelfLearningModel(DATA);
-  mlModel.train(); // Train on historical journal data on startup
+  smart   = new SignalTracker(path.join(DATA, 'smart'));
+  const db = openDb(DATA);
+  market  = new MarketData({ db, dataDir: DATA, symbols: stocks.map((s) => s.sym), candles: (s) => feed.candles.get(s) });
+  market.loadDaily();
+  extraRoutes = makeExtraRoutes({ db, market, getState: () => state, known: (s) => sectorOf.has(s) });
   logos   = new Logos(path.join(DATA, 'logos'));
 
   // Run initial background sync for fno-universe.json & last-sync.txt
@@ -280,10 +316,26 @@ function broadcast(event, data) {
   setInterval(() => checkAndSyncUniverse(DATA), 6 * 60 * 60 * 1000);
   plans   = new Map();
   oi      = new OpenInterest(stocks.map((s) => s.sym), {
-    apiKey: process.env.UPSTOX_API_KEY, apiSecret: process.env.UPSTOX_API_SECRET,
-    redirectUri: process.env.UPSTOX_REDIRECT_URI || `http://localhost:${PORT}/auth/upstox/callback`,
-    tokenFile: path.join(ROOT, '.upstox-token.json'),
+    apiKey: process.env.ANGEL_API_KEY, clientCode: process.env.ANGEL_CLIENT_CODE,
+    password: process.env.ANGEL_PASSWORD, totpSecret: process.env.ANGEL_TOTP_SECRET,
+    tokenFile: path.join(ROOT, '.angel-session.json'),
   });
+
+  // Live order feed (needs Angel One). It runs on trading days from 08:55 to 15:45.
+  const known = (s) => sectorOf.has(s);
+  stream = new Stream(oi.session); orderflow = new OrderFlow(path.join(DATA, 'flow'));
+  // Futures use their own connection (Angel One allows three), so neither one carries too many instruments.
+  futStream = new Stream(oi.session); futflow = new OrderFlow(path.join(DATA, 'flow'), { name: 'fut' });
+  const spot = (s) => feed.quotes.get(INDICES[s] || s)?.price;
+  liveOptions = new LiveOptions({ stream, db, getIns: () => instruments, spot, eod: () => market.fo });
+  picker = new DailyPicker({ dataDir: DATA, db, market, feed, live: liveOptions, flow: orderflow, sectorOf: () => sectorOf, notify: telegram(), stocks: () => stocks.map((x) => x.sym), niftySym: INDICES.NIFTY });
+  proRoutes = makeProRoutes({ db, market, getState: () => state, known, feed, flow: orderflow, futflow, stream, futStream, live: liveOptions, session: oi.session, turn: pacer(700), getIns: () => instruments, picker });
+  const symOf = new Map(), futOf = new Map();
+  stream.on((q) => { if (q.ex !== EX.NSE) return; const s = symOf.get(q.token); if (s) orderflow.tick(s, q, Date.now()); });
+  futStream.on((q) => { const s = futOf.get(q.token); if (s) futflow.tick(s, q, Date.now()); });
+  const watchFutures = () => { const near = [...(instruments?.fut.keys() || [])].map((s) => [nearFuture(instruments, s, todayIso()), s]).filter(([f]) => f); futOf.clear(); for (const [f, s] of near) futOf.set(f.token, s); futStream.subscribe('futures', EX.NFO, [...futOf.keys()]); };
+  const loadIns = async () => { try { instruments = await loadInstruments(known); symOf.clear(); for (const [s, t] of instruments.eq) symOf.set(t, s); stream.subscribe('shares', EX.NSE, [...symOf.keys()]); watchFutures(); } catch (e) { console.warn('Instrument list:', e.message); setTimeout(loadIns, 5 * 60000); } };
+  loadIns(); setInterval(loadIns, 12 * 3600000);
 
   const boot = await feed.bootstrap();
   console.log(`Live symbols: ${boot.live}. Dropped: ${boot.dropped.join(', ') || 'none'}`);
@@ -305,8 +357,35 @@ function broadcast(event, data) {
     }
   }, 6 * 60 * 60 * 1000);
 
+  market.start();
+  const learn = () => mlModel.maybeTrain({ isTradingDay: (d) => market.isTradingDay(d) });
+  setTimeout(learn, 5 * 60000); setInterval(learn, 15 * 60000); // retrains itself after each session
+
+  // Every minute: day-open context for the gap screens, and the momentum radar.
+  const minute = () => {
+    const live = marketStatus() === 'open';
+    for (const { sym } of stocks) {
+      const cs = feed.candles.get(sym), q = feed.quotes.get(sym); if (!cs?.length || !q) continue;
+      const day = istDay(cs.at(-1).t), first = cs.find((k) => istDay(k.t) === day);
+      market.ctx.set(sym, { ...market.ctx.get(sym), open: first.o });
+      if (live) record(db, todayIso(), sym, detect(cs), q.price);
+    }
+  };
+  minute(); setInterval(minute, 60000);
+
+  let soon = null; const feedClock = () => {
+    clearTimeout(soon);
+    const d = new Date(Date.now() + 19800000), m = d.getUTCHours() * 60 + d.getUTCMinutes(), on = oi.configured && market.isTradingDay(todayIso()) && m >= 535 && m < 945;
+    if (on) { stream.start(); if (stream.state === 'live') { watchFutures(); futStream.start(); } else if (futStream.stopped && stream.state === 'connecting') soon = setTimeout(feedClock, 2000); } // one login at a time
+    else for (const s of [stream, futStream]) if (s.state !== 'off') s.stop();
+    if (on && instruments) { for (const s of ['NIFTY', 'BANKNIFTY']) liveOptions.watch(s, todayIso()); if (marketStatus() === 'open') liveOptions.record(); }
+    for (const f of [orderflow, futflow]) { if (m >= 935 || f.day < todayIso()) f.archive(); f.save(); }
+  };
+  feedClock(); setInterval(feedClock, 30000);
+  setInterval(() => picker.step(), 5000);
+
   rebuild();
   setInterval(() => { rebuild(); broadcast('state', state); }, 1000);
   setInterval(() => broadcast('flow', flowPayload()), 15000);
-  server.listen(PORT, () => console.log(`OrderUnlock running -> http://localhost:${PORT}`));
+  server.listen(PORT, process.env.HOST || '127.0.0.1', () => console.log(`OrderUnlock running -> http://localhost:${PORT}`));
 })();

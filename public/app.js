@@ -29,20 +29,65 @@ $$('[data-theme-toggle]').forEach((b) => (b.onclick = () => setTheme(document.do
 const nav = $('#nav'), scrim = $('#scrim');
 $('#menuBtn').onclick = () => { nav.classList.add('open'); scrim.classList.add('on'); };
 scrim.onclick = () => { nav.classList.remove('open'); scrim.classList.remove('on'); };
-$$('.nav-item').forEach((a) => (a.onclick = () => { showPage(a.dataset.page); scrim.onclick(); }));
-function showPage(p) {
-  $$('.page').forEach((el) => el.classList.toggle('hidden', el.id !== p));
+$$('.nav-item').forEach((a) => (a.onclick = () => { go(pathOf(a.dataset.page)); scrim.onclick(); }));
+// Pages rendered by a module in /pages. The rest (scanner, signals, journal, learn, settings) live in this file.
+const TOOLS = { 'smart-picks': 'smart-picks', watchlist: 'watchlist', screener: 'screener', heatmap: 'heatmap', radar: 'radar', zones: 'zones', options: 'options', market: 'market', fo: 'fo', calendar: 'calendar', trades: 'trades', calculators: 'calculators', article: 'article', info: 'info', 'daily-pick': 'daily-pick', orderflow: 'orderflow', rotation: 'rotation', premarket: 'premarket', 'money-flow': 'money-flow', 'options-lab': 'options-lab', 'oi-timeline': 'oi-timeline', tools: 'tools' };
+// Short public-style addresses that open the matching page.
+const ALIAS = { 'market-tools': '/tools', 'brokerage-calculator': '/calculators/brokerage', 'fo-turnover-calculator': '/calculators/fo-turnover', 'option-payoff-calculator': '/calculators/option-payoff', 'swp-calculator': '/calculators/swp', 'stock-average-calculator': '/calculators/stock-average', 'cagr-calculator': '/calculators/cagr', 'fo-lot-size': '/fo/lot-size', 'fo-expiry-calendar': '/calendar/expiry', 'nse-holidays-2026': '/calendar/holidays', 'muhurat-trading-2026': '/calendar/muhurat', 'fii-dii-data': '/market/fii-dii', 'nifty-max-pain-pcr': '/options/NIFTY', 'nifty-pivot-points': '/market/pivots', 'india-vix': '/market/vix', 'fo-ban-list': '/fo/ban-list', 'fo-stocks': '/fo/stocks', 'fo-delivery': '/fo/delivery', 'fo-screener': '/screener', 'market-flow': '/', momentum: '/radar', 'sector-flow': '/rotation/intraday', 'index-options': '/options/NIFTY', contact: '/info/contact', disclaimer: '/info/disclaimer', terms: '/info/terms', privacy: '/info/privacy' };
+const BUILTIN = ['signals', 'journal', 'learn', 'settings'];
+let pageRun = 0, pageTick = null;
+function showPage(p, sub = '') {
+  const tool = TOOLS[p], shown = tool ? 'tool' : p, run = ++pageRun; clearInterval(pageTick);
+  $$('.page').forEach((el) => el.classList.toggle('hidden', el.id !== shown));
   $('#pipeline').classList.toggle('hidden', p !== 'home');
-  $$('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.page === p));
+  $$('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.page === (p === 'article' ? 'learn' : p)));
   $('#tabs').classList.toggle('hidden', p !== 'home');
+  document.body.classList.toggle('subview', p !== 'home');
   if (p === 'journal') renderJournal();
-  if (p === 'smart-picks') renderSmartPicks();
   if (p === 'learn') renderLearn();
   if (p === 'settings') renderSettings();
   if (p === 'signals') renderSignals();
   if (p === 'home' && S) requestAnimationFrame(() => renderAll(true));
+  if (tool) openTool(tool, sub, run);
   window.scrollTo({ top: 0 });
 }
+async function openTool(name, sub, run) {
+  const host = $('#tool'), el = document.createElement('div'); host.replaceChildren(el); el.innerHTML = '<div class="subpage"><p class="empty">Loading…</p></div>';
+  try {
+    await firstState;
+    const m = await import(`/pages/${name}.js`); if (run !== pageRun) return;
+    const tick = await m.render(el, { sub, app });
+    if (run === pageRun && typeof tick === 'function') pageTick = setInterval(() => { if (!document.hidden) tick(); }, 5000);
+  } catch (e) { console.error(e); if (run === pageRun) { el.innerHTML = '<div class="subpage"><div class="card"><h3>This page could not load</h3><p></p></div></div>'; el.querySelector('p').textContent = e.message; } }
+}
+
+// ------------------------------------------------------------------ addresses: every page has a link
+const pathOf = (p) => (p === 'home' ? '/' : `/${p}`);
+function go(path, replace) { if (path !== location.pathname) history[replace ? 'replaceState' : 'pushState'](null, '', path); route(); }
+function route() {
+  const [a = '', b = ''] = location.pathname.split('/').filter(Boolean);
+  if (Object.hasOwn(ALIAS, a)) return go(b ? `${ALIAS[a]}/${b}` : ALIAS[a], true);
+  if (a === 'stock' && b) { showPage('home'); let sym = b; try { sym = decodeURIComponent(b); } catch {} firstState.then(() => openStock(sym.toUpperCase())); return; }
+  if (a === 'learn' && b) return showPage('article', b);
+  if (location.hash === '#settings') return showPage('settings');
+  if (TOOLS[a] && a !== 'article') return showPage(a, b);
+  showPage(BUILTIN.includes(a) ? a : 'home');
+}
+addEventListener('popstate', () => { closeSheet(); route(); });
+$$('[data-info]').forEach((a) => (a.onclick = () => { go(`/info/${a.dataset.info}`); scrim.onclick(); }));
+
+// ------------------------------------------------------------------ watchlist (shared by every page)
+const watch = {
+  list: new Set(), has: (s) => watch.list.has(s),
+  async toggle(s) {
+    const next = new Set(watch.list); next.has(s) ? next.delete(s) : next.add(s);
+    const r = await fetch('/api/watchlist', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ symbols: [...next] }) }).catch(() => null);
+    if (r?.ok) watch.list = new Set(await r.json());
+  },
+};
+fetch('/api/watchlist').then((r) => r.json()).then((l) => { watch.list = new Set(l); }).catch(() => {});
+let gotState; const firstState = new Promise((ok) => { gotState = ok; });
+const app = { S: () => S, FLOW: () => FLOW, bySym, watch, go, openStock: (s, list) => openStock(s, list), getStock: (s, age) => getStock(s, age), closeSheet: () => closeSheet() };
 
 // ------------------------------------------------------------------ tabs / scroll spy
 $$('#tabs [data-jump]').forEach((b) => (b.onclick = () => jump(b.dataset.jump)));
@@ -68,7 +113,7 @@ wide.addEventListener('change', applyMode);
 // ------------------------------------------------------------------ data stream
 function connect() {
   const es = new EventSource('/api/stream');
-  es.addEventListener('state', (e) => { S = JSON.parse(e.data); bySym.clear(); S.stocks.forEach((s) => bySym.set(s.sym, s)); patchFlow(); renderAll(); });
+  es.addEventListener('state', (e) => { S = JSON.parse(e.data); bySym.clear(); S.stocks.forEach((s) => bySym.set(s.sym, s)); gotState(); patchFlow(); renderAll(); });
   es.addEventListener('flow', (e) => { FLOW = JSON.parse(e.data); patchFlow(); if (wide.matches) renderPipeline(); else renderFlow(); });
   es.onerror = () => { $('#banner').classList.remove('hidden'); $('#banner span').textContent = 'Reconnecting to live feed…'; };
 }
@@ -89,8 +134,9 @@ const statusLabel = (s) => (s.status === 'TOP' ? (s.side === 'bear' ? '▼ BEARI
 let lastTiersKey = '', lastSetupKey = '', lastSectorKey = '';
 
 function renderAll(force) {
-  if (!S || $('#home').classList.contains('hidden')) return;
+  if (!S) return;
   renderHeader();
+  if ($('#home').classList.contains('hidden')) return;
   if (wide.matches) { renderPipeline(force); if (sheet && sheet.type === 'stock') liveSheet(); return; }
   stripHits = drawStrip($('#strip'), S.stocks);
   renderSetups(force);
@@ -170,7 +216,7 @@ function renderFlow() {
     const t = Math.max(...syms.map((k) => FLOW[k].t.at(-1) || 0));
     $('#flowRange').textContent = `09:15 → ${istTime(t)}`;
   }
-  flowApi = drawFlow($('#flowCv'), FLOW, S.stocks, { highlight: flowHover || flowHL, indices: S.indices });
+  flowApi = drawFlow($('#flowCv'), FLOW, S.stocks, { highlight: flowHover || flowHL, indices: S.indices, watch: watch.list });
 }
 
 // tiers: ranks 2–5, 6–10, 11–20 (wide→narrow towards the #1 card)
@@ -305,7 +351,7 @@ async function openStock(sym, list, mode = 'full') {
     <div class="sh-head ${sd}-c" style="--tcol:var(--${sd === 'bull' ? 'g' : 'r'})">
       <div class="sh-av">${logo(sym)}</div>
       <div class="sh-title"><b>${sym}</b><span class="st-badge ${st}">${statusLabel(s)}${s.rank ? ` #${s.rank}` : ''}</span><small>${s.name} · ${s.sector}</small></div>
-      <div class="sh-nav"><button class="icon-btn" data-prev>‹</button><button class="icon-btn" data-next>›</button><button class="icon-btn x" data-close>✕</button></div>
+      <div class="sh-nav"><button class="icon-btn star" data-star aria-label="Watchlist" aria-pressed="${watch.has(sym)}">★</button><button class="icon-btn" data-prev>‹</button><button class="icon-btn" data-next>›</button><button class="icon-btn x" data-close>✕</button></div>
     </div>
     <div class="sh-px"><b data-px></b><span data-chg></span>
       <div class="btns"><button class="pill-btn" data-go="flow">FLOW</button>${s.status !== 'HERD' ? '<button class="pill-btn" data-go="tile">TILE</button>' : ''}<button class="pill-btn" data-go="setup">SETUP</button><span class="muted">${idx + 1}/${list.length}</span></div></div>
@@ -313,11 +359,14 @@ async function openStock(sym, list, mode = 'full') {
     ${mode === 'full' ? '<div class="sh-chart"><canvas></canvas></div>' : ''}
     <div class="plan-box" data-plan></div>
     <div class="stats" data-stats></div>
+    ${mode === 'full' ? '<div data-extra style="margin-top:14px"></div>' : ''}
     ${mode === 'compact' ? '<p style="text-align:center;margin-top:14px"><button class="pill-btn" data-full>OPEN FULL CHART</button></p>' : ''}`);
   const b = $('#sheetBody');
   b.querySelector('[data-close]').onclick = closeSheet;
+  b.querySelector('[data-star]').onclick = async (e) => { const t = e.currentTarget; await watch.toggle(sym); t.setAttribute('aria-pressed', watch.has(sym)); };
   b.querySelector('[data-prev]').onclick = () => step(-1);
   b.querySelector('[data-next]').onclick = () => step(1);
+  const extra = b.querySelector('[data-extra]'); if (extra) import('/pages/stock-extra.js').then((m) => m.mount(extra, sym, app)).catch((e) => console.error(e));
   b.querySelector('[data-full]')?.addEventListener('click', () => openStock(sym, list, 'full'));
   $$('[data-go]', b).forEach((btn) => (btn.onclick = () => {
     const go = btn.dataset.go; closeSheet();
@@ -485,11 +534,11 @@ $('#qRes').addEventListener('scroll', () => {
 }, { passive: true });
 
 // ------------------------------------------------------------------ sub pages
-async function renderJournal() {
+async function renderJournal(date) {
   const container = $('#journal');
   container.innerHTML = `<div class="subpage"><h1>System Trade Journal &amp; ML Training Data</h1><p class="lead">Every signal and plan generated by OrderUnlock, stored daily on the server for performance review and self-learning analysis.</p><div class="card">Loading journal...</div></div>`;
   try {
-    const res = await fetch('/api/journal');
+    const res = await fetch(`/api/journal${date ? `?date=${date}` : ''}`);
     const data = await res.json();
     const day = data.day || {};
     const outcomes = day.outcomes || {};
@@ -624,98 +673,9 @@ async function renderJournal() {
 
     </div>`;
 
-    $('#jDateSel').onchange = async (e) => {
-      const d = e.target.value;
-      const r2 = await fetch(`/api/journal?date=${d}`);
-      const d2 = await r2.json();
-      // re-render with selected date
-      renderJournalForDate(d2);
-    };
+    $('#jDateSel').onchange = (e) => renderJournal(e.target.value);
   } catch (err) {
     container.innerHTML = `<div class="subpage"><h1>Trading Journal</h1><div class="card">Failed to load journal: ${err.message}</div></div>`;
-  }
-}
-
-function renderJournalForDate(data) {
-  // Helper to re-render when date dropdown changes
-  // For brevity, we can just call renderJournal() but preset the date or update DOM directly.
-  // Actually let's just update the fetch in renderJournal or make date param optional.
-}
-
-async function renderSmartPicks() {
-  const container = $('#smart-picks');
-  container.innerHTML = `<div class="subpage"><h1>🤖 AI Smart Trade Picker</h1><p class="lead">Self-learning ML model filtering out market noise and picking only the highest-conviction A+ trades of the day.</p><div class="card">Running ML analysis on active stocks...</div></div>`;
-  try {
-    const res = await fetch('/api/smart-picks');
-    const data = await res.json();
-    const picks = data.picks || [];
-    const weights = data.weights || {};
-
-    container.innerHTML = `<div class="subpage">
-      <h1>🤖 AI Smart Trade Picker</h1>
-      <p class="lead">The self-learning model analyzes historical journal outcomes, pattern success rates, and market context to filter out false signals and present only the top A+ setups.</p>
-
-      <!-- Stats / Model Info Card -->
-      <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:12px; margin-bottom:16px;">
-        <div class="card" style="margin:0;">
-          <small style="color:var(--tx3)">A+ SMART PICKS TODAY</small>
-          <h2 style="margin:4px 0 0 0; color:var(--g)">${picks.length} High-Conviction Setups</h2>
-        </div>
-        <div class="card" style="margin:0;">
-          <small style="color:var(--tx3)">ML MODEL TRAINING DAYS</small>
-          <h2 style="margin:4px 0 0 0">${weights.trainedDays || 0} Days of Journal Data</h2>
-        </div>
-        <div class="card" style="margin:0;">
-          <small style="color:var(--tx3)">STATUS</small>
-          <h2 style="margin:4px 0 0 0; color:var(--g)">Active &amp; Learning</h2>
-        </div>
-      </div>
-
-      <!-- Smart Picks List -->
-      <div class="card">
-        <h3>Top AI-Filtered A+ Trades (${picks.length})</h3>
-        <p style="font-size:11px; color:var(--tx3); margin-top:2px;">These setups have passed multi-factor ML scoring (confidence, volume, sector momentum, and historical setup win rate).</p>
-        ${picks.length === 0 ? '<p style="color:var(--tx3); padding:16px 0;">No A+ smart picks matching high-probability criteria right now. The original system is scanning continuously.</p>' : `
-        <div style="display:flex; flex-direction:column; gap:12px; margin-top:12px;">
-          ${picks.map(p => `
-            <div style="background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
-              <div>
-                <div style="display:flex; align-items:center; gap:8px;">
-                  <b style="font-size:16px;">${logo(p.sym)}${p.sym}</b>
-                  <span class="badge ${p.plan.side === 'BUY' ? 'g' : 'r'}">${p.plan.side}</span>
-                  <span style="background:color-mix(in srgb, var(--blue) 20%, transparent); color:var(--blue); padding:2px 8px; border-radius:4px; font-size:11px; font-weight:700;">ML Score: ${p.mlScore}/100</span>
-                </div>
-                <div style="font-size:12px; color:var(--tx2); margin-top:4px;">
-                  <b>${p.plan.setup}</b> · Entry: ₹${fmt(p.plan.entry)} · Stop: ₹${fmt(p.plan.stop)} · T1: ₹${fmt(p.plan.t1)} · R:R ${p.plan.rr}
-                </div>
-                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
-                  ${(p.mlInsights || []).map(i => `<span style="font-size:10px; background:var(--bg); padding:2px 6px; border-radius:3px; color:var(--tx3);">✓ ${i}</span>`).join('')}
-                </div>
-              </div>
-              <div>
-                <button class="btn" data-smart-sym="${p.sym}">View Chart &amp; Plan →</button>
-              </div>
-            </div>
-          `).join('')}
-        </div>`}
-      </div>
-
-      <!-- How ML Learning Works -->
-      <div class="card">
-        <h3>How the Self-Learning ML Model Works</h3>
-        <ul style="margin:8px 0 0 20px; font-size:13px; color:var(--tx2); line-height:1.6;">
-          <li><b>Historical Outcome Feedback:</b> Every closed trade in the Trading Journal updates the model weights. Setups that consistently fail under specific market conditions are down-weighted.</li>
-          <li><b>Multi-Factor Scoring:</b> Combines confidence score, relative volume (rvol), distance from VWAP (dvwap), futures OI buildup, and sector momentum alignment.</li>
-          <li><b>Original System Intact:</b> The scanner and original plan generation run independently. Smart Picks simply act as an intelligent filter to highlight the best of the best.</li>
-        </ul>
-      </div>
-
-    </div>`;
-    $$('[data-smart-sym]', container).forEach(b => {
-      b.onclick = () => openStock(b.dataset.smartSym);
-    });
-  } catch (err) {
-    container.innerHTML = `<div class="subpage"><h1>🤖 AI Smart Trade Picker</h1><div class="card">Failed to load smart picks: ${err.message}</div></div>`;
   }
 }
 
@@ -732,13 +692,18 @@ function renderLearn() {
     ['R:R', 'Reward-to-risk: distance from price to the first target at least 1 ATR away, divided by distance to the stop just beyond the order block.'],
     ['Flow', 'Every stock\'s % change from previous close through the session. Green lines finish up, red finish down; blue lines are NIFTY and BANKNIFTY. Click any line to isolate it.'],
     ['Trade plan & states', 'Each stock gets one intraday plan: opening-range breakout (ORB), order-block pullback, or VWAP pullback. WAIT = price not at entry yet · ARMED = close to entry · TRIGGERED = at the entry zone · INVALID = stop already broken · EXPIRED = after 14:30, no new trades.'],
-    ['Confidence', 'How many independent checks agree with the plan: side of VWAP, market structure, day direction, volume, futures OI build-up and conviction. 100% means all six agree. It is agreement, not probability of profit.'],
+    ['Confidence', 'How many independent checks agree with the plan: side of VWAP, market structure, day direction, volume, futures OI build-up, conviction and sector direction. 100% means all seven agree. It is agreement, not probability of profit.'],
     ['Opening range (ORB)', 'High and low of the first 15 minutes (09:15–09:30). A 5-min close above the high is a long breakout, below the low a short breakout. The other side of the range is the natural stop.'],
     ['Session timing', 'Prime time 09:30–11:00 has the cleanest moves. 11:00–13:30 is a lull with fake moves. No new trades after 14:30; intraday positions are squared off at 15:15.'],
     ['Replay & scorecard', 'The Signals page replays today\'s ORB rule on every stock and records live signals with their real outcome — use it to see how often a rule actually works before trusting it.'],
     ['Tiles', 'Volume-by-price profile: green bars from the left are up-candle volume, red bars from the right are down-candle volume. Dashed line = live price, shaded band = active OB.'],
   ];
-  $('#learn').innerHTML = `<div class="subpage"><h1>Learn</h1><p class="lead">How OrderUnlock reads the market.</p>${items.map(([h, p]) => `<div class="card"><h3>${h}</h3><p>${p}</p></div>`).join('')}</div>`;
+  $('#learn').innerHTML = `<div class="subpage"><h1>Learn</h1><p class="lead">How OrderUnlock reads the market.</p><div id="arts"></div>${items.map(([h, p]) => `<div class="card"><h3>${h}</h3><p>${p}</p></div>`).join('')}</div>`;
+  import('/pages/learn-articles.js').then(({ ARTICLES }) => {
+    const box = $('#arts'); if (!box) return;
+    box.innerHTML = `<div class="arts">${Object.entries(ARTICLES).map(([id, [t, d]]) => `<button class="card" data-art="${id}"><b>${t}</b><small>${d}</small></button>`).join('')}</div>`;
+    $$('[data-art]', box).forEach((x) => (x.onclick = () => go(`/learn/${x.dataset.art}`)));
+  });
 }
 
 // ------------------------------------------------------------------ signals & plans page
@@ -792,16 +757,19 @@ function renderSettings() {
   $('#settings').innerHTML = `<div class="subpage"><h1>Settings</h1><p class="lead">Everything is free and unlocked. Preferences stay in this browser.</p>
     <div class="card"><h3>Theme</h3><p><button class="pill-btn" data-t="dark">Dark</button> <button class="pill-btn" data-t="light">Light</button></p></div>
     <div class="card"><h3>Data</h3><p>Prices: Yahoo Finance public NSE feed, polled about once a second for ${S?.counts.total ?? '—'} F&amp;O stocks. Structure: 5-minute candles, last 5 sessions, refreshed continuously.</p></div>
-    <div class="card"><h3>Futures OI · Upstox</h3><p id="oiStatus">Checking…</p></div>
+    <div class="card"><h3>Futures OI · Angel One</h3><p id="oiStatus">Checking…</p></div>
+    <div class="card"><h3>Live order feed</h3><p id="feedStatus">Checking…</p></div>
     <div class="card"><h3>Shortcuts</h3><p><b>/</b> search · <b>←/→</b> previous / next stock in a modal · <b>Esc</b> close</p></div></div>`;
   $$('[data-t]').forEach((b) => (b.onclick = () => setTheme(b.dataset.t)));
+  const f = S?.feed, FEED = { live: '<b class="up">Connected.</b> Order flow, live option chains and the OI timeline are being recorded.', off: S?.oi.configured ? 'Off. It connects by itself from 08:55 to 15:45 on trading days.' : 'Off. It needs Angel One credentials in <code>.env</code>.', 'login failed': '<b class="dn">Login failed three times.</b> Check the credentials, then restart the app.' };
+  $('#feedStatus').innerHTML = f ? FEED[f.state] || 'Connecting…' : 'Starting…';
   fetch('/api/oi/status').then((r) => r.json()).then((o) => {
     const age = o.oldestSec != null ? ` · oldest reading ${Math.round(o.oldestSec / 60)} min old` : '';
     $('#oiStatus').innerHTML = o.loggedIn
-      ? `<b class="up">Live</b> — signed in${o.user ? ` as ${o.user}` : ''}. OI for ${o.withOI}/${o.contracts} stock futures refreshes every 2 seconds. <a href="/auth/upstox/logout">Disconnect</a>`
-      : `<b>Public mode</b> — OI for ${o.withOI}/${o.contracts} stock futures from Upstox's open candle API, refreshed every few minutes${age}.<br>` +
-        (o.configured ? `<a class="btn" style="display:inline-block;margin-top:10px;text-decoration:none" href="/auth/upstox">Connect Upstox for 2-second OI</a>`
-          : `For 2-second OI, put your Upstox API key and secret in <code>.env</code> (see <code>.env.example</code>), restart, then come back here to connect.`);
+      ? `<b class="up">Live</b> — signed in${o.user ? ` as ${o.user}` : ''}. OI for ${o.withOI}/${o.contracts} stock futures is fetched live from Angel One SmartAPI. <a href="/auth/angel/logout">Disconnect</a>`
+      : `<b>Off</b> — OI for ${o.withOI}/${o.contracts} stock futures${age}.<br>` +
+        (o.configured ? `<a class="btn" style="display:inline-block;margin-top:10px;text-decoration:none" href="/auth/angel/login">Connect Angel One</a>`
+          : `Put <code>ANGEL_API_KEY</code>, <code>ANGEL_CLIENT_CODE</code>, <code>ANGEL_PASSWORD</code> and <code>ANGEL_TOTP_SECRET</code> in <code>.env</code> and restart.`);
   }).catch(() => {});
 }
 
@@ -817,6 +785,7 @@ function animate(t) {
 }
 requestAnimationFrame(animate);
 addEventListener('resize', () => renderAll(true));
-initPipeline({ getS: () => S, getFlow: () => FLOW, bySym, getStock, openStock: (sym, list) => openStock(sym, list), openSector: (n) => openSector(n) });
+initPipeline({ getS: () => S, getFlow: () => FLOW, bySym, getStock, openStock: (sym, list) => openStock(sym, list), openSector: (n) => openSector(n), watch: () => watch.list });
 applyMode();
 connect();
+route();

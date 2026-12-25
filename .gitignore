@@ -2,5 +2,6 @@ node_modules/
 .DS_Store
 *.log
 .env
-.upstox-token.json
+.env.example
+.angel-session.json
 data/

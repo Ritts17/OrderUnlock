@@ -1,0 +1,13 @@
+// One page that links to everything.
+import { page } from './ui.js';
+const G = [
+  ['Live screens', [['/daily-pick', 'Daily option pick', 'One F&O stock a day with strike, stop and target'], ['/', 'Scanner and market flow', 'Every stock’s day narrowed to the strongest few'], ['/orderflow', 'Order flow', 'Buying and selling inside each candle'], ['/radar', 'Momentum radar', 'Early moves, breakouts and volume surges'], ['/zones', 'Zone board', 'Stocks at demand and supply zones'], ['/heatmap', 'Heatmap and replay', 'The whole market, and any minute of the day'], ['/rotation', 'Sector rotation', 'Leading, improving, weakening and lagging sectors'], ['/premarket', 'Pre-market', 'Levels, global cues and gaps before 09:15'], ['/screener', 'F&O screener', 'Thirteen ready-made lists']]],
+  ['Options', [['/options/NIFTY', 'Option chain, PCR, max pain', 'Indices and every F&O stock'], ['/options-lab/NIFTY', 'Options lab', 'Any strike’s cost, break-even and payoff'], ['/oi-timeline/NIFTY', 'OI timeline', 'How positions build through the day'], ['/calculators/option-payoff', 'Strategy payoff', 'Combine calls, puts and futures']]],
+  ['Money flow', [['/money-flow/positions', 'FII positions in F&O', 'Long and short by participant'], ['/market/fii-dii', 'FII / DII cash', 'Daily buying and selling'], ['/money-flow/accumulation', 'Delivery accumulation', 'Unusual delivery with rising price'], ['/money-flow/deals', 'Bulk and block deals', 'Large trades with names']]],
+  ['Market data', [['/market/vix', 'India VIX', 'Level, one-year range and history'], ['/market/pivots', 'Pivot points', 'Classic, Fibonacci, Camarilla and CPR'], ['/market/global', 'Global cues', 'US, Europe, Asia, crude, gold, rupee'], ['/fo/stocks', 'F&O stocks', 'Every stock with open interest'], ['/fo/lot-size', 'Lot sizes', 'And contract value'], ['/fo/ban-list', 'Ban list', 'With recent changes'], ['/fo/delivery', 'Delivery', 'Against the 20-day average'], ['/calendar/expiry', 'Expiry calendar', ''], ['/calendar/holidays', 'NSE holidays', ''], ['/calendar/muhurat', 'Muhurat trading', '']]],
+  ['Calculators', [['/calculators/brokerage', 'Brokerage and charges', ''], ['/calculators/fo-turnover', 'F&O turnover', ''], ['/calculators/swp', 'SWP', ''], ['/calculators/stock-average', 'Stock average', ''], ['/calculators/cagr', 'CAGR', '']]],
+];
+export async function render(el, { app }) {
+  el.innerHTML = page('All tools', 'Everything in one place.', G.map(([h, l]) => `<h3>${h}</h3><div class="arts">${l.map(([p, t, d]) => `<button class="card" data-go="${p}"><b>${t.replace(/&/g, '&amp;')}</b><small>${d.replace(/&/g, '&amp;')}</small></button>`).join('')}</div>`).join(''));
+  el.querySelectorAll('[data-go]').forEach((b) => (b.onclick = () => app.go(b.dataset.go)));
+}
