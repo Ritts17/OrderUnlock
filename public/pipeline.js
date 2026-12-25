@@ -184,6 +184,9 @@ function drawFlowAndLinks() {
     g.strokeStyle = alpha(c, dim ? (inSec ? 0.8 : 0.05) : strong ? 0.5 : 0.16);
     g.lineWidth = inSec ? 1.4 : strong ? 1.1 : 0.8; g.stroke();
   }
+  // watchlist lines glow gold
+  const GOLD = css('--amber');
+  for (const sym of ctx.watch?.() || []) { const s = FLOW[sym]; if (!s?.t.length || sym === spot) continue; g.beginPath(); s.t.forEach((t, i) => (i ? g.lineTo(X(t), Y(s.p[i])) : g.moveTo(X(t), Y(s.p[i])))); g.strokeStyle = alpha(GOLD, dim ? 0.3 : 0.95); g.lineWidth = 1.7; g.shadowColor = GOLD; g.shadowBlur = dim ? 0 : 8; g.stroke(); g.shadowBlur = 0; }
   // index lines
   for (const [name, v] of Object.entries(S.indices || {})) {
     const y = Y(v.chg); g.strokeStyle = alpha(BLUE, dim ? 0.25 : 0.85); g.lineWidth = 1.4;

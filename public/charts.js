@@ -157,6 +157,10 @@ export function drawFlow(cv, flow, stocks, opts = {}) {
     const strong = st && (st.status === 'TOP' || st.status === 'CONTENDER');
     drawLine(sym, s, { strokeStyle: alpha(c, hl ? 0.07 : strong ? 0.55 : 0.18), lineWidth: strong ? 1.2 : 0.8, shadowBlur: 0 });
   }
+  // watchlist lines glow gold
+  const GOLD = css('--amber');
+  for (const sym of opts.watch || []) if (flow[sym]?.t.length && sym !== hl) drawLine(sym, flow[sym], { strokeStyle: alpha(GOLD, hl ? 0.35 : 0.95), lineWidth: 1.8, shadowColor: GOLD, shadowBlur: 8 });
+  ctx.shadowBlur = 0;
   // indices
   for (const [name, val] of Object.entries(opts.indices || {})) {
     const y = Y(val.chg);
